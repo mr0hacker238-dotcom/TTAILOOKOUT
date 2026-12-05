@@ -1,0 +1,144 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Territorial.io Neural AI Dashboard</title>
+    <style>
+        body {
+            background: #0d1117;
+            color: #c9d1d9;
+            font-family: monospace;
+            padding: 16px;
+            max-width: 600px;
+            margin: auto;
+        }
+        .card {
+            background: #161b22;
+            border: 1px solid #30363d;
+            border-radius: 8px;
+            padding: 16px;
+            margin-bottom: 16px;
+        }
+        h2 { color: #58a6ff; margin-top: 0; }
+        .stat-grid {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 10px;
+        }
+        .stat-box {
+            background: #0d1117;
+            padding: 12px;
+            border-radius: 6px;
+            border: 1px solid #30363d;
+            text-align: center;
+        }
+        .stat-val { font-size: 22px; font-weight: bold; color: #3fb950; }
+        input, button {
+            width: 100%;
+            padding: 10px;
+            margin-top: 8px;
+            border-radius: 6px;
+            border: 1px solid #30363d;
+            background: #0d1117;
+            color: #fff;
+            font-family: monospace;
+            box-sizing: border-box;
+        }
+        button {
+            background: #238636;
+            font-weight: bold;
+            cursor: pointer;
+            border: none;
+        }
+        button:hover { background: #2ea043; }
+        #weights {
+            font-size: 11px;
+            word-break: break-all;
+            color: #8b949e;
+            max-height: 120px;
+            overflow-y: auto;
+        }
+    </style>
+</head>
+<body>
+    <div class="card">
+        <h2>🧠 Neural Network Status</h2>
+        <div class="stat-grid">
+            <div class="stat-box">
+                <div>Generation</div>
+                <div class="stat-val" id="gen">G1</div>
+            </div>
+            <div class="stat-box">
+                <div>Best Territory</div>
+                <div class="stat-val" id="best">0.0%</div>
+            </div>
+        </div>
+    </div>
+
+    <div class="card">
+        <h2>🤖 Discord Webhook Bridge</h2>
+        <input type="text" id="webhook" placeholder="Paste Discord Webhook URL here...">
+        <button onclick="saveAndTest()">Save & Send Test to Discord</button>
+        <div id="status" style="margin-top:8px; color:#58a6ff;"></div>
+    </div>
+
+    <div class="card">
+        <h2>🧬 Neural Weights (48 Synapses)</h2>
+        <div id="weights">Waiting for data...</div>
+    </div>
+
+    <script>
+        // Load saved webhook & brain data from URL hash or localStorage
+        const webhookInput = document.getElementById('webhook');
+        webhookInput.value = localStorage.getItem('tt_dc_webhook') || '';
+
+        let brain = { gen: 1, best: 0, w: [] };
+        if (window.location.hash.length > 1) {
+            try {
+                brain = JSON.parse(decodeURIComponent(window.location.hash.slice(1)));
+                localStorage.setItem('tt_dashboard_brain', JSON.stringify(brain));
+            } catch (e) {}
+        } else {
+            const saved = localStorage.getItem('tt_dashboard_brain');
+            if (saved) brain = JSON.parse(saved);
+        }
+
+        document.getElementById('gen').innerText = 'G' + brain.gen;
+        document.getElementById('best').innerText = (brain.best * 100).toFixed(1) + '%';
+        document.getElementById('weights').innerText = brain.w.length
+            ? brain.w.map(n => n.toFixed(3)).join(', ')
+            : 'No weights recorded yet.';
+
+        function sendToDiscord(url, gen, bestPct) {
+            if (!url) return;
+            fetch(url, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    username: 'Territorial AI Tracker',
+                    embeds: [{
+                        title: '🧠 Neural Network Update',
+                        color: 3066993,
+                        fields: [
+                            { name: 'Generation', value: 'G' + gen, inline: true },
+                            { name: 'Best Map Control', value: (bestPct * 100).toFixed(2) + '%', inline: true }
+                        ],
+                        footer: { text: 'Dashboard: ' + window.location.origin + window.location.pathname }
+                    }]
+                })
+            }).then(() => {
+                document.getElementById('status').innerText = '✅ Sent to Discord!';
+            }).catch(() => {
+                document.getElementById('status').innerText = '❌ Failed to send (check URL).';
+            });
+        }
+
+        function saveAndTest() {
+            const url = webhookInput.value.trim();
+            localStorage.setItem('tt_dc_webhook', url);
+            sendToDiscord(url, brain.gen, brain.best);
+        }
+    </script>
+</body>
+</html>
