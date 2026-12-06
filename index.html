@@ -21,6 +21,13 @@
             margin-bottom: 16px;
         }
         h2 { color: #58a6ff; margin-top: 0; }
+        .row {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 10px;
+            margin-top: 10px;
+        }
         .stat-grid {
             display: grid;
             grid-template-columns: 1fr 1fr;
@@ -34,7 +41,7 @@
             text-align: center;
         }
         .stat-val { font-size: 22px; font-weight: bold; color: #3fb950; }
-        input, button {
+        input[type="text"], button {
             width: 100%;
             padding: 10px;
             margin-top: 8px;
@@ -52,12 +59,22 @@
             border: none;
         }
         button:hover { background: #2ea043; }
+        button.secondary {
+            background: #21262d;
+            border: 1px solid #30363d;
+        }
+        button.secondary:hover { background: #30363d; }
         #weights {
             font-size: 11px;
             word-break: break-all;
             color: #8b949e;
             max-height: 120px;
             overflow-y: auto;
+        }
+        #status {
+            margin-top: 8px;
+            color: #58a6ff;
+            min-height: 18px;
         }
     </style>
 </head>
@@ -77,67 +94,166 @@
     </div>
 
     <div class="card">
-        <h2>🤖 Discord Webhook Bridge</h2>
+        <h2>🤖 Auto Discord Webhook Bridge</h2>
         <input type="text" id="webhook" placeholder="Paste Discord Webhook URL here...">
+
+        <div class="row">
+            <label style="display:flex;align-items:center;gap:8px;cursor:pointer;">
+                <input type="checkbox" id="autoSend" checked style="width:auto;margin:0;">
+                <span>Auto-send on new data / new best</span>
+            </label>
+        </div>
+
         <button onclick="saveAndTest()">Save & Send Test to Discord</button>
-        <div id="status" style="margin-top:8px; color:#58a6ff;"></div>
+        <button class="secondary" onclick="sendNow(true)">Send Current Stats Now</button>
+        <div id="status"></div>
     </div>
 
     <div class="card">
-        <h2>🧬 Neural Weights (48 Synapses)</h2>
+        <h2>🧬 Neural Weights</h2>
         <div id="weights">Waiting for data...</div>
     </div>
 
     <script>
-        // Load saved webhook & brain data from URL hash or localStorage
+        const KEY_WEBHOOK = 'tt_dc_webhook';
+        const KEY_AUTO = 'tt_dc_auto';
+        const KEY_BRAIN = 'tt_dashboard_brain';
+        const KEY_LAST_SENT = 'tt_dc_last_sent';
+
         const webhookInput = document.getElementById('webhook');
-        webhookInput.value = localStorage.getItem('tt_dc_webhook') || '';
+        const autoSendCheckbox = document.getElementById('autoSend');
+        const statusEl = document.getElementById('status');
+
+        webhookInput.value = localStorage.getItem(KEY_WEBHOOK) || '';
+        autoSendCheckbox.checked = localStorage.getItem(KEY_AUTO) !== 'false';
 
         let brain = { gen: 1, best: 0, w: [] };
+        let prevSaved = null;
+        try {
+            const rawSaved = localStorage.getItem(KEY_BRAIN);
+            if (rawSaved) {
+                prevSaved = JSON.parse(rawSaved);
+                brain = { ...brain, ...prevSaved };
+            }
+        } catch (e) {}
+
+        let loadedFromHash = false;
         if (window.location.hash.length > 1) {
             try {
-                brain = JSON.parse(decodeURIComponent(window.location.hash.slice(1)));
-                localStorage.setItem('tt_dashboard_brain', JSON.stringify(brain));
-            } catch (e) {}
-        } else {
-            const saved = localStorage.getItem('tt_dashboard_brain');
-            if (saved) brain = JSON.parse(saved);
+                const parsed = JSON.parse(decodeURIComponent(window.location.hash.slice(1)));
+                if (parsed && typeof parsed === 'object') {
+                    brain = {
+                        gen: Number(parsed.gen) || brain.gen,
+                        best: Number(parsed.best) || brain.best,
+                        w: Array.isArray(parsed.w) ? parsed.w : brain.w
+                    };
+                    loadedFromHash = true;
+                    localStorage.setItem(KEY_BRAIN, JSON.stringify(brain));
+                }
+            } catch (e) {
+                statusEl.innerText = '⚠️ Invalid hash data in URL.';
+            }
         }
 
-        document.getElementById('gen').innerText = 'G' + brain.gen;
-        document.getElementById('best').innerText = (brain.best * 100).toFixed(1) + '%';
-        document.getElementById('weights').innerText = brain.w.length
-            ? brain.w.map(n => n.toFixed(3)).join(', ')
-            : 'No weights recorded yet.';
+        function renderBrain() {
+            document.getElementById('gen').innerText = 'G' + brain.gen;
+            document.getElementById('best').innerText = (brain.best * 100).toFixed(1) + '%';
+            document.getElementById('weights').innerText = Array.isArray(brain.w) && brain.w.length
+                ? brain.w.map(n => Number(n).toFixed(3)).join(', ')
+                : 'No weights recorded yet.';
+        }
 
-        function sendToDiscord(url, gen, bestPct) {
-            if (!url) return;
-            fetch(url, {
+        function isValidWebhook(url) {
+            return /^https:\/\/(ptb\.|canary\.)?discord(app)?\.com\/api\/webhooks\/\d+\/[\w-]+$/i.test(url);
+        }
+
+        function sendToDiscord(url, gen, bestPct, isTest = false) {
+            if (!url) {
+                statusEl.innerText = '⚠️ Please enter a Discord webhook URL first.';
+                return Promise.resolve(false);
+            }
+            if (!isValidWebhook(url)) {
+                statusEl.innerText = '❌ URL does not look like a valid Discord webhook.';
+                return Promise.resolve(false);
+            }
+
+            const payload = {
+                username: 'Territorial AI Tracker',
+                embeds: [{
+                    title: isTest ? '🧪 Webhook Test — Neural AI Dashboard' : '🧠 Neural Network Update',
+                    color: isTest ? 3447003 : 3066993,
+                    fields: [
+                        { name: 'Generation', value: 'G' + gen, inline: true },
+                        { name: 'Best Map Control', value: (bestPct * 100).toFixed(2) + '%', inline: true }
+                    ],
+                    footer: { text: 'Dashboard: ' + window.location.origin + window.location.pathname },
+                    timestamp: new Date().toISOString()
+                }]
+            };
+
+            statusEl.innerText = '⏳ Sending to Discord...';
+
+            return fetch(url, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                    username: 'Territorial AI Tracker',
-                    embeds: [{
-                        title: '🧠 Neural Network Update',
-                        color: 3066993,
-                        fields: [
-                            { name: 'Generation', value: 'G' + gen, inline: true },
-                            { name: 'Best Map Control', value: (bestPct * 100).toFixed(2) + '%', inline: true }
-                        ],
-                        footer: { text: 'Dashboard: ' + window.location.origin + window.location.pathname }
-                    }]
-                })
-            }).then(() => {
-                document.getElementById('status').innerText = '✅ Sent to Discord!';
-            }).catch(() => {
-                document.getElementById('status').innerText = '❌ Failed to send (check URL).';
+                body: JSON.stringify(payload)
+            }).then(res => {
+                if (!res.ok) throw new Error('HTTP ' + res.status);
+                localStorage.setItem(KEY_LAST_SENT, JSON.stringify({
+                    gen,
+                    best: bestPct,
+                    at: Date.now()
+                }));
+                statusEl.innerText = isTest ? '✅ Test sent to Discord!' : '✅ Auto-update sent to Discord!';
+                return true;
+            }).catch(err => {
+                statusEl.innerText = '❌ Failed to send (' + err.message + ').';
+                return false;
             });
         }
 
-        function saveAndTest() {
+        function saveSettings() {
             const url = webhookInput.value.trim();
-            localStorage.setItem('tt_dc_webhook', url);
-            sendToDiscord(url, brain.gen, brain.best);
+            localStorage.setItem(KEY_WEBHOOK, url);
+            localStorage.setItem(KEY_AUTO, String(autoSendCheckbox.checked));
+            return url;
+        }
+
+        function saveAndTest() {
+            const url = saveSettings();
+            sendToDiscord(url, brain.gen, brain.best, true);
+        }
+
+        function sendNow(force = false) {
+            const url = saveSettings();
+            if (!force && !autoSendCheckbox.checked) return;
+
+            let lastSent = null;
+            try {
+                lastSent = JSON.parse(localStorage.getItem(KEY_LAST_SENT) || 'null');
+            } catch (e) {}
+
+            // Prevent duplicate sends for the exact same gen & best within 15 seconds unless forced
+            if (!force && lastSent && lastSent.gen === brain.gen && lastSent.best === brain.best && (Date.now() - lastSent.at) < 15000) {
+                statusEl.innerText = 'ℹ️ Already sent this exact Gen/Best recently.';
+                return;
+            }
+
+            sendToDiscord(url, brain.gen, brain.best, false);
+        }
+
+        webhookInput.addEventListener('change', saveSettings);
+        autoSendCheckbox.addEventListener('change', () => {
+            saveSettings();
+            if (autoSendCheckbox.checked) sendNow(false);
+        });
+
+        renderBrain();
+
+        // Auto-send on load if enabled and either new hash data arrived or best improved
+        const hasNewBest = prevSaved ? brain.best > Number(prevSaved.best || 0) : brain.best > 0;
+        if (autoSendCheckbox.checked && webhookInput.value.trim() && (loadedFromHash || hasNewBest)) {
+            sendNow(false);
         }
     </script>
 </body>
