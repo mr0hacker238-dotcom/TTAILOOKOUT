@@ -1,101 +1,89 @@
 (() => {
-  if (window.__fxStyleHud) return;
+  if (window.__aiInstanceLoaded) return;
+  window.__aiInstanceLoaded = true;
 
-  const STORAGE_KEY = 'fx_style_hud_v1';
-  const defaultCfg = {
-    enabled: true,
-    presets: [10, 25, 50, 75, 100],
-    showTick: true,
-    compact: false,
-  };
+  // Generate a random integer once when ai.js loads (100000 - 999999)
+  const INSTANCE_ID = (() => {
+    const buf = new Uint32Array(1);
+    crypto.getRandomValues(buf);
+    return 100000 + (buf[0] % 900000);
+  })();
 
-  let cfg = { ...defaultCfg };
-  try {
-    const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || 'null');
-    if (saved) cfg = { ...defaultCfg, ...saved };
-  } catch {}
+  const STORAGE_KEY = 'tt_ai_brain_v1';
+  const CHANNEL_NAME = 'tt_ai_dashboard_channel';
+  const channel = typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel(CHANNEL_NAME) : null;
 
-  const saveCfg = () => {
-    try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(cfg));
-    } catch {}
-  };
-
-  // Hook into your slider/input or callback when a preset percentage is picked
-  window.__onFxSelectPercent = window.__onFxSelectPercent || ((pct) => {
-    const range = document.querySelector('input[type="range"]');
-    if (range) {
-      const min = Number(range.min || 0);
-      const max = Number(range.max || 100);
-      range.value = min + ((max - min) * pct) / 100;
-      range.dispatchEvent(new Event('input', { bubbles: true }));
-      range.dispatchEvent(new Event('change', { bubbles: true }));
-    }
+  const defaultBrain = () => ({
+    instanceId: INSTANCE_ID,
+    gen: 1,
+    best: 0,
+    w: Array.from({ length: 48 }, () => Math.random() * 2 - 1),
   });
 
-  const bar = document.createElement('div');
-  bar.id = 'fx-style-hud';
-  bar.style.cssText = [
-    'position:fixed;bottom:14px;right:14px;z-index:999999;',
-    'display:flex;flex-direction:column;gap:6px;padding:8px 10px;',
-    'background:rgba(15,17,23,0.88);backdrop-filter:blur(6px);',
-    'color:#f3f4f6;border:1px solid rgba(255,255,255,0.16);',
-    'border-radius:10px;font-family:system-ui,sans-serif;font-size:12px;',
-  ].join('');
-
-  const topRow = document.createElement('div');
-  topRow.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:10px;';
-
-  const statusEl = document.createElement('span');
-  statusEl.style.cssText = 'font-family:monospace;color:#93c5fd;';
-  statusEl.textContent = 'FX HUD • Tick: 0';
-
-  const toggleBtn = document.createElement('button');
-  toggleBtn.textContent = cfg.enabled ? 'Hide' : 'Show';
-  toggleBtn.style.cssText =
-    'background:#1f2937;color:#fff;border:1px solid #374151;border-radius:6px;padding:2px 8px;cursor:pointer;font-size:11px;';
-
-  const pctRow = document.createElement('div');
-  pctRow.style.cssText = 'display:flex;gap:5px;flex-wrap:wrap;';
-
-  function renderPresets() {
-    pctRow.innerHTML = '';
-    cfg.presets.forEach((pct) => {
-      const btn = document.createElement('button');
-      btn.textContent = `${pct}%`;
-      btn.style.cssText = [
-        'background:#2563eb;color:#fff;border:none;border-radius:6px;',
-        'padding:5px 8px;cursor:pointer;font-weight:600;font-size:12px;',
-      ].join('');
-      btn.onclick = () => window.__onFxSelectPercent(pct);
-      pctRow.appendChild(btn);
-    });
+  function loadBrain() {
+    try {
+      const raw = localStorage.getItem(STORAGE_KEY);
+      if (!raw) return defaultBrain();
+      const parsed = JSON.parse(raw);
+      return {
+        instanceId: INSTANCE_ID,
+        gen: Number(parsed.gen) || 1,
+        best: Number(parsed.best) || 0,
+        w: Array.isArray(parsed.w) ? parsed.w : defaultBrain().w,
+      };
+    } catch {
+      return defaultBrain();
+    }
   }
 
-  toggleBtn.onclick = () => {
-    cfg.enabled = !cfg.enabled;
-    toggleBtn.textContent = cfg.enabled ? 'Hide' : 'Show';
-    pctRow.style.display = cfg.enabled ? 'flex' : 'none';
-    statusEl.style.display = cfg.showTick && cfg.enabled ? 'inline' : 'none';
-    saveCfg();
+  function buildPayload(brainData) {
+    return {
+      instanceId: INSTANCE_ID,
+      gen: Number(brainData.gen) || 1,
+      best: Number(brainData.best) || 0,
+      w: Array.isArray(brainData.w) ? brainData.w : [],
+      sentAt: Date.now(),
+    };
+  }
+
+  function sendToDashboard(brainData, dashboardUrl = '') {
+    const payload = buildPayload(brainData);
+
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
+    } catch {}
+
+    if (channel) {
+      channel.postMessage({ type: 'BRAIN_UPDATE', payload });
+    }
+
+    if (dashboardUrl) {
+      const cleanBase = dashboardUrl.split('#')[0];
+      return `${cleanBase}#${encodeURIComponent(JSON.stringify(payload))}`;
+    }
+    return null;
+  }
+
+  let currentBrain = loadBrain();
+
+  function updateProgress(newGen, newBest, newWeights, dashboardUrl = '') {
+    currentBrain = {
+      instanceId: INSTANCE_ID,
+      gen: Number(newGen) || currentBrain.gen,
+      best: Math.max(Number(currentBrain.best) || 0, Number(newBest) || 0),
+      w: Array.isArray(newWeights) ? newWeights : currentBrain.w,
+    };
+    return sendToDashboard(currentBrain, dashboardUrl);
+  }
+
+  window.__aiBridge = {
+    instanceId: INSTANCE_ID,
+    getBrain: () => buildPayload(currentBrain),
+    send: (dashboardUrl = '') => sendToDashboard(currentBrain, dashboardUrl),
+    update: (newGen, newBest, newWeights, dashboardUrl = '') =>
+      updateProgress(newGen, newBest, newWeights, dashboardUrl),
   };
 
-  topRow.append(statusEl, toggleBtn);
-  bar.append(topRow, pctRow);
-  document.body.appendChild(bar);
-  renderPresets();
-
-  window.__fxStyleHud = {
-    setTick(tick) {
-      if (cfg.showTick) statusEl.textContent = `FX HUD • Tick: ${tick}`;
-    },
-    setPresets(list) {
-      if (Array.isArray(list) && list.length) {
-        cfg.presets = list.map((n) => Math.max(0, Math.min(100, Number(n) || 0)));
-        saveCfg();
-        renderPresets();
-      }
-    },
-    config: cfg,
-  };
+  // Send initial instanceId & current state on load
+  sendToDashboard(currentBrain);
 })();
