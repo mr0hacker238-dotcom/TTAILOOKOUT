@@ -3,7 +3,7 @@
     window.__yesBotLoaded = true;
 
     let enabled = false;
-    let phase = 'IDLE'; // 'MENU' | 'SPAWN' | 'OPENING' | 'ACTIVE'
+    let phase = 'IDLE'; // 'IDLE' | 'NO_TT' | 'MENU' | 'SPAWN' | 'OPENING' | 'ACTIVE'
     let openingStep = 0;
     let openingDone = false;
     let openingStartTime = 0;
@@ -78,7 +78,6 @@
     const prevTroops = new Map();
     const activeAttacks = new Map(); // targetId -> { startedAt, minObservedTroops }
 
-    // Top-center circular toggle button
     const btn = document.createElement('button');
     btn.id = 'yes-circle-toggle';
     btn.title = 'Toggle Bot (OFF)';
@@ -139,9 +138,33 @@
     }
 
     function getCurrentTick(tt) {
-        if (!openingStartTime) openingStartTime = Date.now();
         if (typeof tt?.aE?.tick === 'number') return tt.aE.tick;
+        if (!openingStartTime) openingStartTime = Date.now();
         return (Date.now() - openingStartTime) / 100;
+    }
+
+    function sendAttackAction(tt, ratioOrPct, target) {
+        const iD = tt?.bB?.iD;
+        if (!iD) return false;
+        if (typeof iD.iK === 'function') {
+            iD.iK(ratioOrPct, target);
+            return true;
+        }
+        return false;
+    }
+
+    function cancelAttackAction(bB, targetId) {
+        const iD = bB?.iD;
+        if (!iD) return false;
+        if (typeof iD.iL === 'function') {
+            iD.iL(targetId);
+            return true;
+        }
+        if (typeof iD.cancel === 'function') {
+            iD.cancel(targetId);
+            return true;
+        }
+        return false;
     }
 
     function runOpeningStep(tt) {
@@ -153,12 +176,13 @@
         const curTick = getCurrentTick(tt);
         if (curTick < step.tick) return;
 
-        const { aE, bB } = tt;
-        if (bB?.iD?.iK) {
-            const target = aE.fi;
-            const attackParam = Math.round((step.pct / 100) * 1024);
-            bB.iD.iK(attackParam, target);
-        }
+        const { aE, ap } = tt;
+        const me = aE?.fV;
+        const candidateTarget = (me !== undefined && ap?.ju?.kY) ? ap.ju.kY(me) : -1;
+        const target = candidateTarget >= 0 ? candidateTarget : (aE?.fi ?? 0);
+        const attackParam = Math.max(0, Math.min(1024, Math.round((step.pct / 100) * 1024)));
+
+        sendAttackAction(tt, attackParam, target);
 
         openingStep++;
         if (openingStep >= OPENING_SEQUENCE.length) {
@@ -185,11 +209,7 @@
         for (const [targetId, info] of activeAttacks.entries()) {
             const curTargetTroops = ah.hn[targetId] || 0;
             if (curTargetTroops > info.minObservedTroops * 1.05 || ah.nl[targetId] === 0) {
-                if (typeof bB.iD.iL === 'function') {
-                    bB.iD.iL(targetId);
-                } else if (typeof bB.iD.cancel === 'function') {
-                    bB.iD.cancel(targetId);
-                }
+                cancelAttackAction(bB, targetId);
                 activeAttacks.delete(targetId);
             } else if (curTargetTroops < info.minObservedTroops) {
                 info.minObservedTroops = curTargetTroops;
@@ -200,7 +220,7 @@
     function runActiveLogic(tt) {
         const { aE, ah, bB, ap } = tt;
         const me = aE.fV;
-        if (!ah || !ah.nl || ah.nl[me] === 0) return;
+        if (me === undefined || !ah || !ah.nl || ah.nl[me] === 0) return;
 
         updateBotAggression(aE, ah, me);
         cancelAttackIfTargetRecovering(bB, ah);
@@ -215,19 +235,26 @@
                 !activeAttacks.has(candidate)
             ) {
                 const targetTroops = ah.hn[candidate] || 0;
-                if (myTroops > targetTroops * 1.25 && typeof bB?.iD?.iK === 'function') {
-                    bB.iD.iK(250, candidate);
-                    activeAttacks.set(candidate, {
-                        startedAt: Date.now(),
-                        minObservedTroops: targetTroops
-                    });
+                if (myTroops > targetTroops * 1.25) {
+                    const sent = sendAttackAction(tt, 250, candidate);
+                    if (sent) {
+                        activeAttacks.set(candidate, {
+                            startedAt: Date.now(),
+                            minObservedTroops: targetTroops
+                        });
+                    }
                 }
             }
         }
     }
 
     setInterval(() => {
-        if (!enabled || !window.tt) return;
+        if (!enabled) return;
+
+        if (!window.tt) {
+            phase = 'NO_TT';
+            return;
+        }
 
         const status = detectGameStatus(window.tt);
         phase = status;
@@ -262,12 +289,21 @@
     }, 60);
 
     window.__yesBot = {
-        getStatus: () => ({ enabled, phase, openingStep, aggressiveBots: [...aggressiveBots] }),
+        getStatus: () => ({
+            enabled,
+            hasTT: Boolean(window.tt),
+            phase,
+            openingStep,
+            openingDone,
+            aggressiveBots: [...aggressiveBots],
+            activeAttacks: [...activeAttacks.keys()]
+        }),
         setOpening: (steps) => {
             OPENING_SEQUENCE.length = 0;
             OPENING_SEQUENCE.push(...steps);
             openingStep = 0;
             openingDone = false;
+            openingStartTime = 0;
         }
     };
 })();
