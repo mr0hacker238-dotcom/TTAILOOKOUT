@@ -10,7 +10,7 @@
             color: #c9d1d9;
             font-family: monospace;
             padding: 16px;
-            max-width: 600px;
+            max-width: 640px;
             margin: auto;
         }
         .card {
@@ -30,7 +30,7 @@
         }
         .stat-grid {
             display: grid;
-            grid-template-columns: 1fr 1fr;
+            grid-template-columns: repeat(3, 1fr);
             gap: 10px;
         }
         .stat-box {
@@ -40,7 +40,7 @@
             border: 1px solid #30363d;
             text-align: center;
         }
-        .stat-val { font-size: 22px; font-weight: bold; color: #3fb950; }
+        .stat-val { font-size: 20px; font-weight: bold; color: #3fb950; }
         input[type="text"], button {
             width: 100%;
             padding: 10px;
@@ -83,6 +83,10 @@
         <h2>🧠 Neural Network Status</h2>
         <div class="stat-grid">
             <div class="stat-box">
+                <div>Instance ID</div>
+                <div class="stat-val" id="instanceId">#---</div>
+            </div>
+            <div class="stat-box">
                 <div>Generation</div>
                 <div class="stat-val" id="gen">G1</div>
             </div>
@@ -119,6 +123,7 @@
         const KEY_AUTO = 'tt_dc_auto';
         const KEY_BRAIN = 'tt_dashboard_brain';
         const KEY_LAST_SENT = 'tt_dc_last_sent';
+        const CHANNEL_NAME = 'tt_ai_dashboard_channel';
 
         const webhookInput = document.getElementById('webhook');
         const autoSendCheckbox = document.getElementById('autoSend');
@@ -127,8 +132,9 @@
         webhookInput.value = localStorage.getItem(KEY_WEBHOOK) || '';
         autoSendCheckbox.checked = localStorage.getItem(KEY_AUTO) !== 'false';
 
-        let brain = { gen: 1, best: 0, w: [] };
+        let brain = { instanceId: null, gen: 1, best: 0, w: [] };
         let prevSaved = null;
+
         try {
             const rawSaved = localStorage.getItem(KEY_BRAIN);
             if (rawSaved) {
@@ -143,9 +149,10 @@
                 const parsed = JSON.parse(decodeURIComponent(window.location.hash.slice(1)));
                 if (parsed && typeof parsed === 'object') {
                     brain = {
+                        instanceId: parsed.instanceId ?? brain.instanceId,
                         gen: Number(parsed.gen) || brain.gen,
                         best: Number(parsed.best) || brain.best,
-                        w: Array.isArray(parsed.w) ? parsed.w : brain.w
+                        w: Array.isArray(parsed.w) ? parsed.w : brain.w,
                     };
                     loadedFromHash = true;
                     localStorage.setItem(KEY_BRAIN, JSON.stringify(brain));
@@ -156,6 +163,8 @@
         }
 
         function renderBrain() {
+            document.getElementById('instanceId').innerText =
+                brain.instanceId !== null && brain.instanceId !== undefined ? '#' + brain.instanceId : '#---';
             document.getElementById('gen').innerText = 'G' + brain.gen;
             document.getElementById('best').innerText = (brain.best * 100).toFixed(1) + '%';
             document.getElementById('weights').innerText = Array.isArray(brain.w) && brain.w.length
@@ -167,7 +176,7 @@
             return /^https:\/\/(ptb\.|canary\.)?discord(app)?\.com\/api\/webhooks\/\d+\/[\w-]+$/i.test(url);
         }
 
-        function sendToDiscord(url, gen, bestPct, isTest = false) {
+        function sendToDiscord(url, payloadBrain, isTest = false) {
             if (!url) {
                 statusEl.innerText = '⚠️ Please enter a Discord webhook URL first.';
                 return Promise.resolve(false);
@@ -177,14 +186,19 @@
                 return Promise.resolve(false);
             }
 
+            const instText = payloadBrain.instanceId !== null && payloadBrain.instanceId !== undefined
+                ? '#' + payloadBrain.instanceId
+                : 'N/A';
+
             const payload = {
                 username: 'Territorial AI Tracker',
                 embeds: [{
                     title: isTest ? '🧪 Webhook Test — Neural AI Dashboard' : '🧠 Neural Network Update',
                     color: isTest ? 3447003 : 3066993,
                     fields: [
-                        { name: 'Generation', value: 'G' + gen, inline: true },
-                        { name: 'Best Map Control', value: (bestPct * 100).toFixed(2) + '%', inline: true }
+                        { name: 'Instance ID', value: instText, inline: true },
+                        { name: 'Generation', value: 'G' + payloadBrain.gen, inline: true },
+                        { name: 'Best Map Control', value: (payloadBrain.best * 100).toFixed(2) + '%', inline: true }
                     ],
                     footer: { text: 'Dashboard: ' + window.location.origin + window.location.pathname },
                     timestamp: new Date().toISOString()
@@ -200,8 +214,9 @@
             }).then(res => {
                 if (!res.ok) throw new Error('HTTP ' + res.status);
                 localStorage.setItem(KEY_LAST_SENT, JSON.stringify({
-                    gen,
-                    best: bestPct,
+                    instanceId: payloadBrain.instanceId,
+                    gen: payloadBrain.gen,
+                    best: payloadBrain.best,
                     at: Date.now()
                 }));
                 statusEl.innerText = isTest ? '✅ Test sent to Discord!' : '✅ Auto-update sent to Discord!';
@@ -221,7 +236,7 @@
 
         function saveAndTest() {
             const url = saveSettings();
-            sendToDiscord(url, brain.gen, brain.best, true);
+            sendToDiscord(url, brain, true);
         }
 
         function sendNow(force = false) {
@@ -233,13 +248,42 @@
                 lastSent = JSON.parse(localStorage.getItem(KEY_LAST_SENT) || 'null');
             } catch (e) {}
 
-            // Prevent duplicate sends for the exact same gen & best within 15 seconds unless forced
-            if (!force && lastSent && lastSent.gen === brain.gen && lastSent.best === brain.best && (Date.now() - lastSent.at) < 15000) {
-                statusEl.innerText = 'ℹ️ Already sent this exact Gen/Best recently.';
+            if (
+                !force &&
+                lastSent &&
+                lastSent.instanceId === brain.instanceId &&
+                lastSent.gen === brain.gen &&
+                lastSent.best === brain.best &&
+                (Date.now() - lastSent.at) < 15000
+            ) {
+                statusEl.innerText = 'ℹ️ Already sent this exact Instance/Gen/Best recently.';
                 return;
             }
 
-            sendToDiscord(url, brain.gen, brain.best, false);
+            sendToDiscord(url, brain, false);
+        }
+
+        if (typeof BroadcastChannel !== 'undefined') {
+            const channel = new BroadcastChannel(CHANNEL_NAME);
+            channel.onmessage = (event) => {
+                const incoming = event.data?.payload;
+                if (!incoming || typeof incoming !== 'object') return;
+
+                const previousBest = Number(brain.best || 0);
+                brain = {
+                    instanceId: incoming.instanceId ?? brain.instanceId,
+                    gen: Number(incoming.gen) || brain.gen,
+                    best: Math.max(previousBest, Number(incoming.best) || 0),
+                    w: Array.isArray(incoming.w) && incoming.w.length ? incoming.w : brain.w,
+                };
+
+                localStorage.setItem(KEY_BRAIN, JSON.stringify(brain));
+                renderBrain();
+
+                if (autoSendCheckbox.checked && webhookInput.value.trim() && Number(incoming.best || 0) > previousBest) {
+                    sendNow(false);
+                }
+            };
         }
 
         webhookInput.addEventListener('change', saveSettings);
@@ -250,8 +294,7 @@
 
         renderBrain();
 
-        // Auto-send on load if enabled and either new hash data arrived or best improved
-        const hasNewBest = prevSaved ? brain.best > Number(prevSaved.best || 0) : brain.best > 0;
+        const hasNewBest = prevSaved ? Number(brain.best || 0) > Number(prevSaved.best || 0) : Number(brain.best || 0) > 0;
         if (autoSendCheckbox.checked && webhookInput.value.trim() && (loadedFromHash || hasNewBest)) {
             sendNow(false);
         }
